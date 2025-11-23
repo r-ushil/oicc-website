@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getResultSummary, getMatchDetail } from '@/lib/playcricket';
 import { unstable_cache } from 'next/cache';
+import { parse, format } from 'date-fns';
 
 // Enable Next.js caching - revalidate every hour (3600 seconds)
 export const revalidate = 3600;
@@ -36,9 +37,29 @@ interface BowlingStats {
   };
 }
 
+interface BaseKeyPerformanceStats {
+  match_id: string;
+  player_id: string;
+  player_name: string;
+  known_as?: string;
+  match_date: Date;
+  opposition: string;
+}
+
+type KeyPerformanceStats = 
+  | (BaseKeyPerformanceStats & {
+      performance_type: 'century';
+      key_stat: number; 
+    })
+  | (BaseKeyPerformanceStats & {
+      performance_type: 'five_wicket';
+      key_stat: string; 
+    });
+
 async function processMatchesForSeason(matchIds: string[], clubId: string, apiKey: string) {
   const battingStats: BattingStats = {};
   const bowlingStats: BowlingStats = {};
+  const keyPerformanceStats: KeyPerformanceStats[] = [];
 
   for (const matchId of matchIds) {
     try {
@@ -57,6 +78,14 @@ async function processMatchesForSeason(matchIds: string[], clubId: string, apiKe
         console.warn(`Match ${matchId} does not involve club ${clubId}, skipping...`);
         continue;
       }
+
+      const oppositionClubName =
+        match.home_club_id === clubId
+          ? match.away_club_name || match.away_team_name || 'Gary Flanders CC'
+          : match.home_club_name || match.home_team_name || 'Gary Flanders CC';   
+          
+      const matchDateParsed =
+        parse( match.match_date, "dd/MM/yyyy", new Date() ) || new Date(0);
 
       // Process each innings
       for (const innings of match.innings) {
@@ -108,6 +137,16 @@ async function processMatchesForSeason(matchIds: string[], clubId: string, apiKe
             }
             if (runs >= 100) {
               battingStats[playerId].hundreds += 1;
+              keyPerformanceStats.push({
+                match_id: matchIdStr,
+                player_id: playerId,
+                player_name: playerName,
+                known_as: playerName,
+                match_date: matchDateParsed,
+                opposition: oppositionClubName,
+                key_stat: runs,
+                performance_type: 'century',
+              });
             }
           }
         }
@@ -149,6 +188,16 @@ async function processMatchesForSeason(matchIds: string[], clubId: string, apiKe
 
             if (wickets >= 5) {
               bowlingStats[playerId].five_wickets += 1;
+              keyPerformanceStats.push({
+                match_id: matchIdStr,
+                player_id: playerId,
+                player_name: playerName,
+                known_as: playerName,
+                match_date: matchDateParsed,
+                opposition: oppositionClubName,
+                key_stat: `${wickets} - ${runs}`,
+                performance_type: 'five_wicket',
+              });
             }
           }
         }
@@ -190,7 +239,15 @@ async function processMatchesForSeason(matchIds: string[], clubId: string, apiKe
     };
   });
 
-  return { batting, bowling };
+  // Sort key performances by date
+  const key_performances = keyPerformanceStats
+    .sort((a, b) => a.match_date.getTime() - b.match_date.getTime())
+    .map(performance => ({
+      ...performance,
+      match_date: format(performance.match_date, 'dd MMMM yyyy'),
+    }));
+
+  return { batting, bowling, key_performances };
 }
 
 export async function GET(request: NextRequest) {
@@ -253,14 +310,14 @@ export async function GET(request: NextRequest) {
               name: clubId === '27452' ? 'Old Imperials CC' : 'Imperial College Union CC',
               shortName: clubId === '27452' ? 'OICC' : 'ICUCC',
             },
-            allTime: { batting: [], bowling: [] },
+            allTime: { batting: [], bowling: [], key_performances: [] },
             seasons: [],
           };
         }
 
-        // Process all-time stats (use first 50 matches across all seasons)
+        // Process all-time stats (use first 75 matches across all seasons)
         const allTimeStats = await processMatchesForSeason(
-          allMatchIds.slice(0, 50),
+          allMatchIds.slice(0, 75),
           clubId,
           apiKey
         );
